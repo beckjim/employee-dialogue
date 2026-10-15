@@ -16,7 +16,7 @@ uv sync
 
 Create a .env file (or edit the provided one):
 ```
-APP_VERSION=0.1.1
+APP_VERSION=0.1.2
 AZURE_AD_CLIENT_SECRET=your_client_secret_here
 SECRET_KEY=change_me_in_prod
 SMTP_HOST=localhost
@@ -45,7 +45,7 @@ Compose builds and tags the app image as:
 
 The Build, Test, and Publish workflow reads `project.version` from `pyproject.toml`
 and uses it as `APP_VERSION` for the Docker build, image version label, and image
-tag (for example, `ghcr.io/beckjim/employee-dialogue:0.1.1`). It also publishes
+tag (for example, `ghcr.io/beckjim/employee-dialogue:0.1.2`). It also publishes
 major/minor, branch, and commit SHA aliases, plus `latest` on the default branch.
 Update `project.version` before publishing a new application version; Git tag
 names do not override the application version.

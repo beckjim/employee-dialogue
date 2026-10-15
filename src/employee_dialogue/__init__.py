@@ -41,7 +41,7 @@ load_dotenv()
 try:
     PACKAGE_VERSION = version("employee-dialogue")
 except PackageNotFoundError:
-    PACKAGE_VERSION = "0.1.1"
+    PACKAGE_VERSION = "0.1.2"
 
 APP_VERSION = os.environ.get("APP_VERSION", PACKAGE_VERSION)
 

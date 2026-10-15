@@ -1,6 +1,6 @@
 [project]
 name = "employee-dialogue"
-version = "0.1.1"
+version = "0.1.2"
 description = "Employee Dialogue - Performance review and assessment application"
 authors = [{ name = "Your Name" }]
 requires-python = ">=3.14"
@@ -103,4 +103,3 @@ reportMissingTypeStubs = false
 reportUnusedVariable = true
 reportUnusedImport = true
 reportCallIssue = "none"  # Suppress SQLAlchemy model init constructor parameter warnings
-
