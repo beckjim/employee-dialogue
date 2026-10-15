@@ -153,7 +153,7 @@ ABILITY_CHOICES = [
     "N/A",
 ]
 
-COMMENT_MAX_LENGTH = 1000
+COMMENT_MAX_LENGTH = 2000
 
 STATUS_NOT_CREATED = "not_created_yet"
 STATUS_CREATED = "created"
@@ -211,6 +211,8 @@ class Entry(database.Model):
     id = database.Column(database.Integer, primary_key=True)
     name = database.Column(database.String(120), nullable=False)
     email = database.Column(database.String(120), nullable=False)
+    # Retain legacy submissions and satisfy older schemas' NOT NULL constraint.
+    message = database.Column(database.Text, nullable=False, default="")
     manager_name = database.Column(database.String(120), nullable=True, default="")
     objective_rating = database.Column(database.String(60), nullable=False)
     objective_comment = database.Column(database.Text, nullable=False)
@@ -243,25 +245,18 @@ class Entry(database.Model):
 
 
 def _initialize_database() -> None:
-    """Create and migrate schema using lightweight SQLite ALTER logic."""
+    """Create missing tables and add columns without rebuilding existing tables."""
 
     with app.app_context():
+        database.create_all()
         conn = database.engine.raw_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("PRAGMA table_info(entry)")
-            existing_cols = {row[1] for row in cursor.fetchall()}
-            drop_message = "message" in existing_cols
-
-            if drop_message:
-                cursor.execute("ALTER TABLE entry RENAME TO entry_old")
-                conn.commit()
-
-            database.create_all()
-
+            cursor.execute("BEGIN IMMEDIATE")
             cursor.execute("PRAGMA table_info(entry)")
             existing_cols = {row[1] for row in cursor.fetchall()}
             add_cols = [
+                ("message", "TEXT", "''"),
                 ("manager_name", "TEXT", "''"),
                 ("objective_rating", "TEXT", "''"),
                 ("objective_comment", "TEXT", "''"),
@@ -300,23 +295,11 @@ def _initialize_database() -> None:
                 (STATUS_CREATED,),
             )
 
-            if drop_message:
-                cursor.execute(
-                    """
-                    INSERT INTO entry (
-                        id, name, email, manager_name, objective_rating,
-                        objective_comment, technical_rating, project_rating,
-                        methodology_rating, created_at, updated_at
-                    )
-                    SELECT
-                        id, name, email, manager_name, objective_rating,
-                        objective_comment, technical_rating, project_rating,
-                        methodology_rating, created_at, updated_at
-                    FROM entry_old
-                    """
-                )
-                cursor.execute("DROP TABLE entry_old")
             conn.commit()
+        except Exception:
+            conn.rollback()
+            app.logger.exception("Database schema upgrade failed; changes rolled back.")
+            raise
         finally:
             conn.close()
 
@@ -326,7 +309,7 @@ if not SKIP_DB_INIT:
 
 
 def _ensure_schema_ready() -> None:
-    """Guarantee required tables exist before serving requests."""
+    """Guarantee required tables and columns exist before serving requests."""
 
     global _SCHEMA_READY_CHECKED
     if _SCHEMA_READY_CHECKED:
@@ -334,11 +317,13 @@ def _ensure_schema_ready() -> None:
 
     inspector = inspect(database.engine)
     if inspector.has_table("entry"):
-        _SCHEMA_READY_CHECKED = True
-        return
+        existing_cols = {column["name"] for column in inspector.get_columns("entry")}
+        if set(database.metadata.tables["entry"].columns.keys()).issubset(existing_cols):
+            _SCHEMA_READY_CHECKED = True
+            return
 
     app.logger.warning(
-        "Database table 'entry' missing at runtime; initializing schema now."
+        "Database table 'entry' or required columns missing at runtime; upgrading schema now."
     )
     _initialize_database()
     _SCHEMA_READY_CHECKED = True

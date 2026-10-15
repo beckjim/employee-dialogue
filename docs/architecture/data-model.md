@@ -205,6 +205,11 @@ def _can_manage_entry(entry: Entry, session_user: dict) -> bool:
 
 ### Migration Strategy
 
+Comments and goals have an application-level limit of **2,000 characters** (previously
+1,000). SQLite stores these fields as `TEXT` without a declared length limit, so
+increasing this limit does not require changing or recreating the database.
+The internal `goals_2026` column remains unchanged; its user-facing label is Goals 2027.
+
 The application uses inline migrations via SQLAlchemy ALTER TABLE:
 
 ```python
@@ -222,6 +227,17 @@ Benefits:
 - ✅ Works with SQLite
 - ✅ Backward compatible
 - ✅ Lightweight
+
+Updates add missing columns in place and never rebuild or drop the existing `entry`
+table. Legacy `message` values are retained; new assessments default this unused
+legacy field to an empty string. Missing-column upgrades are checked before requests
+even when startup initialization is skipped with `SKIP_DB_INIT=1`.
+Column additions run in a transaction, with rollback and an explicit error on failure.
+Existing assessment values, IDs, timestamps, and indexes are preserved.
+
+Keep the existing database file in the same persistent instance directory when
+deploying an update, and take a database backup beforehand. Schema migration cannot
+preserve a database file that is deleted or replaced by deployment tooling.
 
 ## Timestamps
 

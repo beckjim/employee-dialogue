@@ -14,6 +14,7 @@ from employee_dialogue import STATUS_SUBMITTED
 from employee_dialogue import Entry
 from employee_dialogue import _can_access_entry
 from employee_dialogue import _can_manage_entry
+from employee_dialogue import _find_too_long_text_fields
 from employee_dialogue import _validate_choice
 from employee_dialogue import app
 from employee_dialogue import database
@@ -118,6 +119,15 @@ class TestValidation:
         """Test _validate_choice with invalid input."""
         assert _validate_choice("Invalid choice", OBJECTIVE_CHOICES) is False
         assert _validate_choice("", ABILITY_CHOICES) is False
+
+    def test_text_length_limit_accepts_exact_limit_and_rejects_one_over(self):
+        """The configured limit is inclusive, with only longer values rejected."""
+        assert _find_too_long_text_fields(
+            {"At limit": "x" * COMMENT_MAX_LENGTH}
+        ) == []
+        assert _find_too_long_text_fields(
+            {"Over limit": "x" * (COMMENT_MAX_LENGTH + 1)}
+        ) == ["Over limit"]
 
     def test_can_access_entry(self, client):
         """Test _can_access_entry permission check."""
@@ -323,12 +333,13 @@ class TestRoutes:
 
     def test_create_entry_success(self, authenticated_session):
         """Test successful entry creation."""
+        boundary_comment = "x" * COMMENT_MAX_LENGTH
         with app.app_context():
             response = authenticated_session.post(
                 "/entries",
                 data={
                     "objective_rating": "Achieved objective",
-                    "objective_comment": "Test objective comment",
+                    "objective_comment": boundary_comment,
                     "technical_rating": "Meets expectations",
                     "project_rating": "Meets expectations",
                     "methodology_rating": "Meets expectations",
@@ -352,6 +363,7 @@ class TestRoutes:
             assert entry is not None
             assert entry.name == "Test User"
             assert entry.objective_rating == "Achieved objective"
+            assert entry.objective_comment == boundary_comment
 
     def test_delete_entry(self, authenticated_session):
         """Test deleting an entry."""
@@ -539,7 +551,7 @@ class TestFormValidation:
         )
 
         assert response.status_code == 200
-        assert b"Comment fields must be 1000 characters or fewer" in response.data
+        assert f"Comment fields must be {COMMENT_MAX_LENGTH} characters or fewer".encode() in response.data
         with app.app_context():
             assert Entry.query.count() == 0
 
@@ -598,7 +610,7 @@ class TestFormValidation:
         )
 
         assert response.status_code == 200
-        assert b"Comment fields must be 1000 characters or fewer" in response.data
+        assert f"Comment fields must be {COMMENT_MAX_LENGTH} characters or fewer".encode() in response.data
         assert draft_objective_comment.encode() in response.data
         assert ("x" * 64).encode() in response.data
 
@@ -887,7 +899,7 @@ class TestSubmissionEmail:
         )
 
         assert response.status_code == 200
-        assert b"Comment fields must be 1000 characters or fewer" in response.data
+        assert f"Comment fields must be {COMMENT_MAX_LENGTH} characters or fewer".encode() in response.data
         assert b"Manager conduct comments" in response.data
         assert draft_objective_comment.encode() in response.data
         assert draft_abilities_comment.encode() in response.data
@@ -930,7 +942,7 @@ class TestSubmissionEmail:
         )
 
         assert response.status_code == 200
-        assert b"Comment fields must be 1000 characters or fewer" in response.data
+        assert f"Comment fields must be {COMMENT_MAX_LENGTH} characters or fewer".encode() in response.data
 
         with app.app_context():
             unchanged_entry = database.session.get(Entry, entry_id)
