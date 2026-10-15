@@ -258,6 +258,7 @@ class TestRoutes:
             "MANAGER_CONDUCT",
             "MANAGER_GENERAL",
             "MANAGER_GOALS",
+            "Goals/objectives for 2027",
         ):
             assert value in manager_page
 
@@ -992,7 +993,7 @@ class TestSubmissionEmail:
         assert "- Manager Comment:\n  MC1\n  MC2" in body
         assert "- Employee General Comments:\n  G1\n  G2" in body
         assert "- Manager General Comments:\n  MG1\n  MG2" in body
-        assert "- Goals 2026:\n  Goal1\n  Goal2" in body
+        assert "- Goals 2027:\n  Goal1\n  Goal2" in body
         assert "- Feedback Received: Yes" in body
 
     def _create_created_entry(self) -> int:

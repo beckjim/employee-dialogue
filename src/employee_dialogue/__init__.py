@@ -890,7 +890,7 @@ def _assessment_email_body(entry: Entry) -> str:
     )
     lines.extend(_email_multiline_field("Employee General Comments", entry.general_comments))
     lines.extend(_email_multiline_field("Manager General Comments", entry.manager_general_comments or ""))
-    lines.extend(_email_multiline_field("Goals 2026", entry.goals_2026 or ""))
+    lines.extend(_email_multiline_field("Goals 2027", entry.goals_2026 or ""))
     lines.extend(
         [
         f"- Feedback Received: {entry.feedback_received or 'N/A'}",
@@ -1440,7 +1440,7 @@ def edit_manager_entry(entry_id: int) -> str | Response:
                 "Manager abilities comments": manager_abilities_comment,
                 "Manager efficiency comments": manager_efficiency_comment,
                 "Manager conduct comments": manager_conduct_comment,
-                "Goals 2026": goals_2026,
+                "Goals 2027": goals_2026,
                 "Manager general comments": manager_general_comments,
             }
         )
@@ -1723,4 +1723,3 @@ def logout() -> Response:
 
 if __name__ == "__main__":
     app.run(debug=False)
-
