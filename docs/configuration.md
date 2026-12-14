@@ -20,6 +20,9 @@ SMTP_PORT=1587
 SMTP_USERNAME=xxx@euro-fusion.org
 SMTP_PASSWORD=yyy
 
+# Program manager who approves submitted assessments (recommended)
+PROGRAM_MANAGER=program.manager@example.org
+
 # Database (optional)
 DATABASE_URL=sqlite:///app.db
 ```
@@ -74,6 +77,28 @@ When a manager submits a finalized assessment, the application sends a summary e
 - Auth user: `SMTP_USERNAME`
 - Auth password: `SMTP_PASSWORD`
 - Transport: plain SMTP with authentication (no SSL/TLS)
+
+### Program Manager (PROGRAM_MANAGER)
+
+Designates the single person who sees and approves all assessments submitted to the program manager.
+Accepted identifier formats (detected automatically):
+
+| Format | Example | Notes |
+|--------|---------|-------|
+| E-mail / UPN (recommended) | `program.manager@example.org` | Matches the sign-in name or the `mail` attribute |
+| Entra object ID | `1b2c3d4e-0000-1111-2222-333344445555` | Most stable; survives renames |
+| LDAP distinguished name | `CN=Jane Doe,OU=Staff,DC=example,DC=org` | Only for users synced from on-prem AD (`onPremisesDistinguishedName`); changes when the account moves OU |
+| Display name | `Jane Doe` | Not recommended: display names are not unique and can change |
+
+When set:
+
+- The program manager can sign in even without a manager in Microsoft Entra.
+  All other users still need a manager.
+- Only the configured person can approve. A matching display name on an entry is not sufficient.
+- Finalized entries record the program manager's display name.
+
+When not set, the app falls back to the top of each manager's reporting chain in Entra.
+In that mode, the person at the top of the chain has no manager and therefore **cannot sign in**.
 
 ### Database Configuration
 

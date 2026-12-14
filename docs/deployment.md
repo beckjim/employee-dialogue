@@ -193,7 +193,7 @@ services:
       - ./instance:/app/instance  # Database persistence
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/login"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3

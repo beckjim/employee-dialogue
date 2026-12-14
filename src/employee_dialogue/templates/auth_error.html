@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h2>Sign-in problem</h2>
+  <p>Your sign-in with Microsoft 365 could not be completed. If this keeps happening, please contact the
+    application administrator and mention the time of your attempt.</p>
+  <div class="actions">
+    <a class="button-link" href="{{ url_for('login') }}">Try again</a>
+  </div>
+</section>
+{% endblock %}

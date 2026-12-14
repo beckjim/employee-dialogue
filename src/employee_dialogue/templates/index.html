@@ -130,7 +130,7 @@
                 <form method="post" action="{{ url_for('submit_entry', entry_id=row.entry.id) }}">
                   <button type="submit">Submit to Program Manager</button>
                 </form>
-                {% elif row.status_code == status_submitted and row.entry and session.get('user', {}).get('name') == row.entry.program_manager_name %}
+                {% elif row.status_code == status_submitted and row.entry and row.can_approve %}
                 <form method="post" action="{{ url_for('approve_entry', entry_id=row.entry.id) }}">
                   <button type="submit">Approve</button>
                 </form>

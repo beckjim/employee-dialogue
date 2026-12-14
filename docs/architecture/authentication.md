@@ -71,8 +71,14 @@ Callback from Microsoft after user authenticates
 2. Exchange authorization code for tokens
 3. Extract user information from ID token
 4. Fetch manager name from Microsoft Graph
-5. Create session
-6. Redirect to dashboard
+5. Determine the program manager (`PROGRAM_MANAGER` setting, or top of the reporting chain if unset)
+6. Reject users without a manager unless they are the configured program manager
+7. Create session
+8. Redirect to dashboard
+
+Any failure (state mismatch, provider error, token error, missing manager) redirects to the public
+`/auth/error` page. That page shows the message and a "Try again" link. Redirecting to `/login` or `/`
+instead would start a silent SSO round-trip and cause a redirect loop.
 
 ```python
 @app.route("/auth/redirect")
@@ -80,7 +86,7 @@ def authorized():
     state = request.args.get("state")
     if state != session.get("state"):
         flash("State mismatch. Please try signing in again.", "error")
-        return redirect(url_for("index"))
+        return redirect(url_for("auth_error"))
     
     code = request.args.get("code")
     result = _build_msal_app().acquire_token_by_authorization_code(
@@ -128,7 +134,10 @@ session["user"] = {
     "name": "Jane Doe",                    # Display name
     "email": "jane.doe@company.com",      # Email address
     "oid": "12345-67890-...",             # Azure AD Object ID
-    "manager_name": "John Smith",         # Manager name from Graph
+    "manager_name": "John Smith",         # Manager name from Graph (empty for the program manager)
+    "program_manager_name": "Pat Lead",   # Configured PROGRAM_MANAGER or top of reporting chain
+    "direct_reports": [...],              # Direct reports from Graph
+    "mail": "...", "onprem_dn": "...",    # Only fetched when PROGRAM_MANAGER is an e-mail or LDAP DN
 }
 ```
 

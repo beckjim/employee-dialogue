@@ -31,6 +31,8 @@ def pytest_configure(config: pytest.Config) -> None:
     environment = pytest.MonkeyPatch()
     environment.setenv("FLASK_INSTANCE_PATH", instance_directory.name)
     environment.setenv("SKIP_DB_INIT", "1")
+    # Keep the developer's .env from switching tests into configured-program-manager mode.
+    environment.setenv("PROGRAM_MANAGER", "")
     config.add_cleanup(environment.undo)
 
     def close_test_database() -> None:

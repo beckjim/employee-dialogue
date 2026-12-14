@@ -87,7 +87,7 @@ pip install ".[dev]"
 ```toml
 [project]
 name = "employee-dialogue"
-version = "0.1.2"
+version = "0.1.3"
 description = "Performance review application"
 
 [project.optional-dependencies]
@@ -230,10 +230,10 @@ uv run flask --app employee_dialogue run
 ### Health Check
 
 ```bash
-# Simple health endpoint
-curl http://localhost:5000/login
+# Unauthenticated liveness endpoint (used by the compose healthcheck)
+curl http://localhost:5000/healthz
 
-# Expected: 200 OK or redirect
+# Expected: 200 OK with body "ok"
 ```
 
 ### Logs

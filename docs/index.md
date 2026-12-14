@@ -48,7 +48,7 @@ Visit [Getting Started](getting-started.md) for detailed setup instructions.
 
 ## Project Status
 
-- **Version**: 0.1.2
+- **Version**: 0.1.3
 - **Python**: 3.14
 - **License**: MIT
 - **Status**: Active Development

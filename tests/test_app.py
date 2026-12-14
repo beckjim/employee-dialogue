@@ -507,6 +507,14 @@ class TestRoutes:
             deleted_entry = database.session.get(Entry, entry_id)
             assert deleted_entry is None
 
+    def test_healthz_is_public_and_does_not_start_login(self, client):
+        """Health probe must answer 200 without auth or session side effects."""
+        response = client.get("/healthz")
+        assert response.status_code == 200
+        assert response.data == b"ok"
+        with client.session_transaction() as sess:
+            assert "state" not in sess
+
     def test_login_route(self, client):
         """Test login route redirects to Microsoft."""
         response = client.get("/login")
@@ -1199,3 +1207,155 @@ class TestSubmissionEmail:
             submitted_entry = database.session.get(Entry, entry_id)
             assert submitted_entry is not None
             assert submitted_entry.workflow_status == STATUS_SUBMITTED
+
+def _make_submitted_entry(program_manager_name: str = "") -> int:
+    with app.app_context():
+        entry = Entry(
+            name="Employee User",
+            email="employee@example.com",
+            manager_name="Manager User",
+            objective_rating="Achieved objective",
+            objective_comment="Test",
+            technical_rating="Meets expectations",
+            project_rating="Meets expectations",
+            methodology_rating="Meets expectations",
+            abilities_comment="Test",
+            workflow_status=STATUS_SUBMITTED,
+            program_manager_name=program_manager_name,
+        )
+        database.session.add(entry)
+        database.session.commit()
+        return entry.id
+
+
+class _FakeGraphResponse:
+    def __init__(self, status_code, payload=None):
+        self.status_code = status_code
+        self._payload = payload or {}
+        self.text = str(self._payload)
+
+    def json(self):
+        return self._payload
+
+
+class TestConfiguredProgramManager:
+    """Program manager designated via the PROGRAM_MANAGER setting."""
+
+    @staticmethod
+    def _mock_login(monkeypatch, claims, graph_routes):
+        class FakeMsal:
+            def acquire_token_by_authorization_code(self, **_kwargs):
+                return {"id_token_claims": claims, "access_token": "token"}
+
+        def fake_graph_get(url, _access_token):
+            for prefix, response in graph_routes.items():
+                if url.startswith(prefix):
+                    return response
+            return _FakeGraphResponse(404)
+
+        monkeypatch.setattr(app_module, "_build_msal_app", lambda: FakeMsal())
+        monkeypatch.setattr(app_module, "_graph_get", fake_graph_get)
+
+    def test_program_manager_without_entra_manager_can_sign_in(self, client, monkeypatch):
+        monkeypatch.setattr(app_module, "PROGRAM_MANAGER", "PM@Example.com")
+        self._mock_login(
+            monkeypatch,
+            {"name": "Pat Manager", "preferred_username": "pm@example.com", "oid": "pm-oid"},
+            {"https://graph.microsoft.com/v1.0/me/manager": _FakeGraphResponse(404)},
+        )
+        with client.session_transaction() as sess:
+            sess["state"] = "abc"
+
+        response = client.get("/auth/redirect?state=abc&code=xyz")
+
+        assert response.status_code == 302
+        assert response.location.endswith("/")
+        with client.session_transaction() as sess:
+            assert sess["user"]["name"] == "Pat Manager"
+            assert sess["user"]["program_manager_name"] == "Pat Manager"
+
+    def test_user_without_manager_gets_error_page_instead_of_login_loop(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setattr(app_module, "PROGRAM_MANAGER", "pm@example.com")
+        self._mock_login(
+            monkeypatch,
+            {"name": "Someone Else", "preferred_username": "else@example.com", "oid": "x"},
+            {"https://graph.microsoft.com/v1.0/me/manager": _FakeGraphResponse(404)},
+        )
+        with client.session_transaction() as sess:
+            sess["state"] = "abc"
+
+        response = client.get("/auth/redirect?state=abc&code=xyz", follow_redirects=True)
+
+        assert response.status_code == 200
+        assert b"missing required profile information" in response.data
+        assert b"Sign-in problem" in response.data
+        with client.session_transaction() as sess:
+            assert "user" not in sess
+
+    def test_regular_user_gets_configured_program_manager_name(self, client, monkeypatch):
+        monkeypatch.setattr(app_module, "PROGRAM_MANAGER", "pm@example.com")
+        self._mock_login(
+            monkeypatch,
+            {"name": "Employee User", "preferred_username": "employee@example.com", "oid": "e"},
+            {
+                "https://graph.microsoft.com/v1.0/me/manager": _FakeGraphResponse(
+                    200, {"id": "m", "displayName": "Manager User"}
+                ),
+                "https://graph.microsoft.com/v1.0/users/pm@example.com": _FakeGraphResponse(
+                    200, {"displayName": "Pat Manager"}
+                ),
+            },
+        )
+        with client.session_transaction() as sess:
+            sess["state"] = "abc"
+
+        client.get("/auth/redirect?state=abc&code=xyz")
+
+        with client.session_transaction() as sess:
+            assert sess["user"]["manager_name"] == "Manager User"
+            assert sess["user"]["program_manager_name"] == "Pat Manager"
+
+    def test_program_manager_matched_by_ldap_dn_sees_and_approves_entries(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setattr(
+            app_module, "PROGRAM_MANAGER", "CN=Pat Manager,OU=Staff,DC=example,DC=com"
+        )
+        entry_id = _make_submitted_entry(program_manager_name="")
+
+        with client.session_transaction() as sess:
+            sess["user"] = {
+                "name": "Pat Manager",
+                "email": "pm@example.com",
+                "oid": "pm-oid",
+                "manager_name": "",
+                "onprem_dn": "cn=Pat Manager, ou=Staff, dc=example, dc=com",
+            }
+
+        page = client.get("/").get_data(as_text=True)
+        assert "Employee User" in page
+        assert f"/entries/{entry_id}/approve" in page
+
+        client.post(f"/entries/{entry_id}/approve")
+        with app.app_context():
+            assert database.session.get(Entry, entry_id).workflow_status == STATUS_APPROVED
+
+    def test_name_match_alone_does_not_grant_approval_when_configured(self, client, monkeypatch):
+        monkeypatch.setattr(app_module, "PROGRAM_MANAGER", "pm@example.com")
+        entry_id = _make_submitted_entry(program_manager_name="Pat Manager")
+
+        with client.session_transaction() as sess:
+            sess["user"] = {
+                "name": "Pat Manager",
+                "email": "impostor@example.com",
+                "oid": "other-oid",
+                "manager_name": "Someone",
+            }
+
+        response = client.post(f"/entries/{entry_id}/approve", follow_redirects=True)
+
+        assert b"You are not allowed to approve this entry." in response.data
+        with app.app_context():
+            assert database.session.get(Entry, entry_id).workflow_status == STATUS_SUBMITTED

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import smtplib
 import uuid
 
@@ -14,6 +15,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -41,7 +43,7 @@ load_dotenv()
 try:
     PACKAGE_VERSION = version("employee-dialogue")
 except PackageNotFoundError:
-    PACKAGE_VERSION = "0.1.2"
+    PACKAGE_VERSION = "0.1.3"
 
 APP_VERSION = os.environ.get("APP_VERSION", PACKAGE_VERSION)
 
@@ -203,6 +205,57 @@ if _email_redirect_raw and "@" not in _email_redirect_raw:
     EMAIL_REDIRECT_ADDRESS = ""
 else:
     EMAIL_REDIRECT_ADDRESS = _email_redirect_raw
+
+# Designated program manager. Accepts an e-mail/UPN (recommended), an Entra object id,
+# a display name, or an on-premises LDAP distinguished name (CN=...,OU=...,DC=...).
+# When unset, the top of each manager's reporting chain is used (legacy behavior).
+PROGRAM_MANAGER = os.environ.get("PROGRAM_MANAGER", "").strip()
+
+_GUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+_DN_PATTERN = re.compile(r"^\s*[a-z][\w-]*\s*=", re.I)
+_DN_CN_PATTERN = re.compile(r"^\s*CN\s*=\s*((?:\\.|[^,\\])+)", re.I)
+
+
+def _program_manager_identifier_kind(value: str) -> str:
+    """Classify a program manager identifier as dn, oid, email, name, or empty."""
+
+    value = value.strip()
+    if not value:
+        return ""
+    if _DN_PATTERN.match(value):
+        return "dn"
+    if _GUID_PATTERN.match(value):
+        return "oid"
+    if "@" in value:
+        return "email"
+    return "name"
+
+
+def _normalize_dn(value: str) -> str:
+    """Normalize an LDAP DN for case- and whitespace-insensitive comparison."""
+
+    return re.sub(r"\s*([,=])\s*", r"\1", value.strip()).casefold()
+
+
+def _dn_common_name(value: str) -> str:
+    """Return the unescaped CN of an LDAP DN, or the DN itself if no CN exists."""
+
+    match = _DN_CN_PATTERN.match(value)
+    if not match:
+        return value
+    return re.sub(r"\\(.)", r"\1", match.group(1)).strip()
+
+
+if PROGRAM_MANAGER:
+    app.logger.info(
+        "Program manager configured via PROGRAM_MANAGER (%s)",
+        _program_manager_identifier_kind(PROGRAM_MANAGER),
+    )
+else:
+    app.logger.warning(
+        "PROGRAM_MANAGER not set; falling back to the top of each reporting chain. "
+        "Users without a manager in Entra cannot sign in."
+    )
 
 
 class Entry(database.Model):
@@ -449,8 +502,12 @@ def _fetch_program_manager_name(access_token: str, manager_id: Any, manager_name
     return program_manager_name
 
 
-def _fetch_manager_hierarchy(access_token: str) -> tuple[str, str]:
-    """Return direct manager and organization-head names from Microsoft Graph."""
+def _fetch_manager_hierarchy(access_token: str, walk_chain: bool = True) -> tuple[str, str]:
+    """Return direct manager and organization-head names from Microsoft Graph.
+
+    With ``walk_chain=False`` only the direct manager is resolved and the second
+    value is empty.
+    """
 
     if not access_token:
         return "", ""
@@ -468,9 +525,114 @@ def _fetch_manager_hierarchy(access_token: str) -> tuple[str, str]:
 
     data = response.json()
     manager_name = _graph_display_name(data)
+    if not walk_chain:
+        return manager_name, ""
     manager_id = data.get("id") if isinstance(data, dict) else None
     program_manager_name = _fetch_program_manager_name(access_token, manager_id, manager_name)
     return manager_name, program_manager_name
+
+
+def _fetch_directory_profile(access_token: str) -> dict[str, str]:
+    """Return mail and on-premises DN of the signed-in user (empty values on failure)."""
+
+    profile = {"mail": "", "onprem_dn": ""}
+    if not access_token:
+        return profile
+
+    response = _graph_get(
+        "https://graph.microsoft.com/v1.0/me"
+        "?$select=mail,userPrincipalName,onPremisesDistinguishedName",
+        access_token,
+    )
+    if response is None:
+        return profile
+    if response.status_code != 200:
+        app.logger.warning("Directory profile lookup failed: %s", response.text)
+        return profile
+
+    data = response.json()
+    if isinstance(data, dict):
+        profile["mail"] = data.get("mail") or ""
+        profile["onprem_dn"] = data.get("onPremisesDistinguishedName") or ""
+    return profile
+
+
+def _matches_configured_program_manager(session_user: dict[str, Any]) -> bool:
+    """Return True if the user matches the PROGRAM_MANAGER configuration."""
+
+    configured = PROGRAM_MANAGER
+    kind = _program_manager_identifier_kind(configured)
+    if kind == "dn":
+        user_dn = session_user.get("onprem_dn") or ""
+        return bool(user_dn) and _normalize_dn(user_dn) == _normalize_dn(configured)
+    if kind == "oid":
+        return (session_user.get("oid") or "").casefold() == configured.casefold()
+    if kind == "email":
+        candidates = {
+            (session_user.get("email") or "").casefold(),
+            (session_user.get("mail") or "").casefold(),
+        }
+        return configured.casefold() in candidates
+    if kind == "name":
+        return (session_user.get("name") or "").strip().casefold() == configured.casefold()
+    return False
+
+
+def _resolve_program_manager_display_name(access_token: str) -> str:
+    """Return a display name for the configured program manager."""
+
+    configured = PROGRAM_MANAGER
+    kind = _program_manager_identifier_kind(configured)
+    if kind == "name":
+        return configured
+    if kind == "dn":
+        return _dn_common_name(configured)
+    if kind in ("oid", "email") and access_token:
+        response = _graph_get(
+            f"https://graph.microsoft.com/v1.0/users/{quote(configured, safe='@')}"
+            "?$select=displayName,mail,userPrincipalName",
+            access_token,
+        )
+        if response is not None and response.status_code == 200:
+            display_name = _graph_display_name(response.json())
+            if display_name:
+                return display_name
+        elif response is not None:
+            app.logger.warning("Program manager display name lookup failed: %s", response.text)
+    return configured
+
+
+def _is_program_manager(session_user: dict[str, Any]) -> bool:
+    """Return True if the session user acts as program manager."""
+
+    if PROGRAM_MANAGER:
+        return _matches_configured_program_manager(session_user)
+
+    name = (session_user.get("name") or "").strip()
+    if not name:
+        return False
+    return (
+        Entry.query.filter(func.lower(Entry.program_manager_name) == name.lower()).first()
+        is not None
+    )
+
+
+def _program_manager_entries(name: str) -> list[Entry]:
+    """Return submitted/approved entries visible to the program manager."""
+
+    query = Entry.query.filter(Entry.workflow_status.in_([STATUS_SUBMITTED, STATUS_APPROVED]))
+    if not PROGRAM_MANAGER:
+        # Legacy mode: only entries that name this user as program manager.
+        query = query.filter(func.lower(Entry.program_manager_name) == name.lower())
+    return query.order_by(Entry.created_at.desc()).all()
+
+
+def _attach_approval_flags(rows: list[dict[str, Any]], session_user: dict[str, Any]) -> None:
+    """Mark each managed row with whether the session user may approve its entry."""
+
+    for row in rows:
+        row_entry = row.get("entry")
+        row["can_approve"] = row_entry is not None and _can_approve_entry(row_entry, session_user)
 
 
 def _fetch_direct_reports(access_token: str) -> list[dict[str, str]]:
@@ -545,8 +707,7 @@ def index() -> str:
     """List all entries sorted by creation time."""
     session_user = session.get("user", {})
     name = session_user.get("name", "")
-    program_manager_name = session_user.get("program_manager_name", "")
-    is_program_manager = bool(name and program_manager_name and name == program_manager_name)
+    is_program_manager = _is_program_manager(session_user)
     raw_refreshed_at = session_user.get("direct_reports_refreshed_at")
     if isinstance(raw_refreshed_at, str):
         try:
@@ -572,14 +733,7 @@ def index() -> str:
     )
 
     program_manager_entries = (
-        Entry.query.filter(
-            Entry.program_manager_name == name,
-            Entry.workflow_status.in_([STATUS_SUBMITTED, STATUS_APPROVED]),
-        )
-        .order_by(Entry.created_at.desc())
-        .all()
-        if is_program_manager
-        else []
+        _program_manager_entries(name) if is_program_manager else []
     )
 
     own_entry = own_entries[0] if own_entries else None
@@ -660,6 +814,8 @@ def index() -> str:
                 "timestamp_label": _managed_timestamp(entry),
             }
         )
+
+    _attach_approval_flags(managed_rows, session_user)
 
     managed_rows.sort(key=lambda row: (row.get("member_name") or "").lower())
 
@@ -779,6 +935,9 @@ def _can_manage_entry(entry: Entry, session_user: dict[str, Any]) -> bool:
 
 def _can_approve_entry(entry: Entry, session_user: dict[str, Any]) -> bool:
     """Return True if session user is the designated program manager."""
+
+    if PROGRAM_MANAGER:
+        return _matches_configured_program_manager(session_user)
 
     session_name = (session_user.get("name") or "").lower()
     program_manager_name = (entry.program_manager_name or "").lower()
@@ -1522,6 +1681,8 @@ def submit_entry(entry_id: int) -> Response:
 
     previous_status = entry.workflow_status or STATUS_CREATED
     entry.workflow_status = STATUS_SUBMITTED
+    if not (entry.program_manager_name or "").strip():
+        entry.program_manager_name = session_user.get("program_manager_name") or ""
     database.session.commit()
     app.logger.info(
         "Entry submitted to program manager entry_id=%s owner=%s submitted_by=%s status=%s->%s program_manager=%s",
@@ -1613,7 +1774,7 @@ def authorized() -> Response:
             state or "",
         )
         flash("State mismatch. Please try signing in again.", "error")
-        return redirect(url_for("index"))
+        return redirect(url_for("auth_error"))
 
     if request.args.get("error"):
         app.logger.warning(
@@ -1621,7 +1782,7 @@ def authorized() -> Response:
             request.args.get("error_description") or request.args.get("error") or "unknown",
         )
         flash(f"Login failed: {request.args.get('error_description')}", "error")
-        return redirect(url_for("index"))
+        return redirect(url_for("auth_error"))
 
     code = request.args.get("code")
     result = _build_msal_app().acquire_token_by_authorization_code(
@@ -1636,26 +1797,53 @@ def authorized() -> Response:
             result.get("error_description", "Unknown error"),
         )
         flash(f"Login failed: {result.get('error_description', 'Unknown error')}", "error")
-        return redirect(url_for("index"))
+        return redirect(url_for("auth_error"))
 
     claims = result.get("id_token_claims", {})
-    access_token = result.get("access_token", "")
-    manager_name, program_manager_name = _fetch_manager_hierarchy(access_token or "")
-    direct_reports = _fetch_direct_reports(access_token or "")
+    access_token = result.get("access_token", "") or ""
     user_name = claims.get("name")
     user_email = claims.get("preferred_username")
+    manager_name, program_manager_name = _fetch_manager_hierarchy(
+        access_token, walk_chain=not PROGRAM_MANAGER
+    )
+    direct_reports = _fetch_direct_reports(access_token)
+
+    session_user: dict[str, Any] = {
+        "name": user_name,
+        "email": user_email,
+        "oid": claims.get("oid"),
+        "manager_name": manager_name,
+        "program_manager_name": program_manager_name,
+        "direct_reports": direct_reports,
+        "direct_reports_refreshed_at": _utc_now().isoformat(),
+    }
+
+    is_program_manager = False
+    if PROGRAM_MANAGER:
+        if _program_manager_identifier_kind(PROGRAM_MANAGER) in ("dn", "email"):
+            session_user.update(_fetch_directory_profile(access_token))
+        is_program_manager = _matches_configured_program_manager(session_user)
+        session_user["program_manager_name"] = (
+            user_name
+            if is_program_manager and user_name
+            else _resolve_program_manager_display_name(access_token)
+        )
+        program_manager_name = session_user["program_manager_name"]
 
     app.logger.info(
-        "[AUTH_AUDIT] Resolved manager hierarchy for login user oid=%s email=%s manager=%s program_manager=%s",
+        "[AUTH_AUDIT] Resolved manager hierarchy for login user oid=%s email=%s manager=%s "
+        "program_manager=%s is_program_manager=%s",
         claims.get("oid") or "",
         user_email or "",
         manager_name or "",
         program_manager_name or "",
+        is_program_manager,
     )
 
-    if not user_name or not manager_name:
+    if not user_name or (not manager_name and not is_program_manager):
         app.logger.warning(
-            "Authorization missing profile requirements oid=%s email=%s name=%s manager=%s",
+            "Authorization missing profile requirements oid=%s email=%s name=%s manager=%s "
+            "(users without an Entra manager can only sign in if they match PROGRAM_MANAGER)",
             claims.get("oid") or "",
             user_email or "",
             user_name or "",
@@ -1665,17 +1853,9 @@ def authorized() -> Response:
             "Login failed: missing required profile information (name or manager).",
             "error",
         )
-        return redirect(url_for("login"))
+        return redirect(url_for("auth_error"))
 
-    session["user"] = {
-        "name": user_name,
-        "email": user_email,
-        "oid": claims.get("oid"),
-        "manager_name": manager_name,
-        "program_manager_name": program_manager_name,
-        "direct_reports": direct_reports,
-        "direct_reports_refreshed_at": _utc_now().isoformat(),
-    }
+    session["user"] = session_user
     app.logger.info(
         "User signed in oid=%s email=%s manager=%s program_manager=%s direct_reports=%s",
         claims.get("oid") or "",
@@ -1689,6 +1869,20 @@ def authorized() -> Response:
     if isinstance(post_login_redirect, str) and post_login_redirect.startswith("/"):
         return redirect(post_login_redirect)
     return redirect(url_for("index"))
+
+
+@app.route("/healthz")
+def healthz() -> tuple[str, int]:
+    """Unauthenticated liveness probe for container health checks."""
+
+    return "ok", 200
+
+
+@app.route("/auth/error")
+def auth_error() -> str:
+    """Show sign-in errors without triggering another automatic login redirect."""
+
+    return render_template("auth_error.html")
 
 
 @app.route("/logout")

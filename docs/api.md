@@ -44,6 +44,15 @@ Signs out user and clears session.
 curl http://localhost:5000/logout -L
 ```
 
+#### GET /healthz
+Unauthenticated liveness probe for container health checks.
+
+**Response:** `200 OK` with body `ok`
+
+```bash
+curl http://localhost:5000/healthz
+```
+
 ### Dashboard
 
 #### GET /
