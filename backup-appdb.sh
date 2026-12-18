@@ -32,8 +32,8 @@ fi
 gzip -f "$BACKUP_FILE"
 echo "$(date '+%F %T') Backup created: $BACKUP_FILE.gz"
 
-# Keep only the newest $MAX_BACKUPS backups
-ls -1t "$BACKUP_DIR"/app-*.db.gz 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | while IFS= read -r old; do
+# Sort timestamped filenames newest first, not mtimes preserved by cp -p and gzip.
+LC_ALL=C ls -1r "$BACKUP_DIR"/app-*.db.gz 2>/dev/null | tail -n +$((MAX_BACKUPS + 1)) | while IFS= read -r old; do
     rm -f -- "$old"
     echo "$(date '+%F %T') Removed old backup: $old"
 done

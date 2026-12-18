@@ -346,6 +346,15 @@ export PAPERTRAIL_API_TOKEN=your-token
 
 ### Database Backup
 
+The repository's `backup-appdb.sh` backs up `/opt/employee-dialogue/instance/app.db`
+and keeps the newest 30 compressed backups by the timestamps in their filenames,
+not their filesystem modification times. Override `DB_FILE`, `BACKUP_DIR`, or
+`MAX_BACKUPS` as needed:
+
+```bash
+MAX_BACKUPS=30 bash backup-appdb.sh
+```
+
 ```bash
 # SQLite
 cp app.db app.db.backup.$(date +%Y%m%d_%H%M%S)
